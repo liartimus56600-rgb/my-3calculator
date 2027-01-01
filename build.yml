@@ -1,0 +1,61 @@
+name: Build APK
+on: [push, workflow_dispatch]
+permissions:
+  contents: write
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Unpack project
+        run: if [ -f calculator-project.zip ]; then rm -rf CalculatorApp; unzip -oq calculator-project.zip; fi
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.13'
+      - name: Test and build
+        run: cd CalculatorApp && gradle --no-daemon :app:testReleaseUnitTest :app:assembleRelease && cp app/build/outputs/apk/release/app-release.apk ../calculator.apk
+      - name: Verify signature
+        run: |
+          signer=$(ls $ANDROID_HOME/build-tools/*/apksigner | sort -V | tail -1)
+          $signer verify --verbose calculator.apk
+      - uses: actions/upload-artifact@v4
+        with:
+          name: calculator
+          path: calculator.apk
+      - name: Publish download link
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release create "build-${{ github.run_number }}-${{ github.run_attempt }}" calculator.apk --title "Calculator build ${{ github.run_number }}" --notes "Download calculator.apk and tap it to install." --target "${{ github.sha }}"
+
+  screen-tests:
+    needs: build
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Unpack project
+        run: if [ -f calculator-project.zip ]; then rm -rf CalculatorApp; unzip -oq calculator-project.zip; fi
+      - uses: actions/download-artifact@v4
+        with:
+          name: calculator
+      - name: Enable KVM
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+      - name: Test every screen
+        uses: reactivecircus/android-emulator-runner@v2
+        with:
+          api-level: 34
+          arch: x86_64
+          profile: pixel_6
+          script: bash CalculatorApp/ci/screens.sh
+      - name: Add screenshots to the release
+        if: always()
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: ls screens/*.png && gh release upload "build-${{ github.run_number }}-${{ github.run_attempt }}" screens/*.png --clobber -R ${{ github.repository }}
+        
